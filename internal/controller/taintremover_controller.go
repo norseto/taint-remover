@@ -26,19 +26,18 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"reflect"
 
-	tutil "github.com/norseto/taint-remover/internal/taints"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	controlleroptions "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -53,43 +52,36 @@ type TaintRemoverReconciler struct {
 	Scheme *runtime.Scheme
 }
 
-// nodeTaintsPatchSpec represents a node object and its patch.
-type nodeTaintsPatchSpec struct {
-	node  *corev1.Node
-	patch *nodeSpecPatchPayload
+// maxTaintsPerRemover must match the CRD validation limit.
+const maxTaintsPerRemover = 32
+
+type taintIdentity struct {
+	key    string
+	effect corev1.TaintEffect
 }
 
-// nodeSpecPatchSpec defines the specification for patching a node's taints.
-type nodeSpecPatchSpec struct {
-	Taints []corev1.Taint `json:"taints"`
-}
-
-// nodeSpecPatchPayload represents a patch for a node object
-type nodeSpecPatchPayload struct {
-	Spec nodeSpecPatchSpec `json:"spec"`
-}
-
-//+kubebuilder:rbac:groups=nodes.peppy-ratio.dev,resources=taintremovers,verbs=get;list;watch;create;update;patch;delete
-//+kubebuilder:rbac:groups=nodes.peppy-ratio.dev,resources=taintremovers/status,verbs=get;update;patch
-//+kubebuilder:rbac:groups=nodes.peppy-ratio.dev,resources=taintremovers/finalizers,verbs=update
+//+kubebuilder:rbac:groups=nodes.peppy-ratio.dev,resources=taintremovers,verbs=get;list;watch
 //+kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.16.0/pkg/reconcile
-func (r *TaintRemoverReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+func (r *TaintRemoverReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	taints, err := getAllTaintsToRemove(ctx, r.Client)
-	if err != nil {
-		logger.Error(err, "Failed to get config")
-		return ctrl.Result{}, err
+	remover := &nodesv1alpha1.TaintRemover{}
+	if err := r.Get(ctx, req.NamespacedName, remover); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if len(taints) < 1 {
-		return reconcile.Result{}, nil
+	if len(remover.Spec.Taints) > maxTaintsPerRemover {
+		logger.Info("Skipping oversized TaintRemover", "name", remover.Name, "taints", len(remover.Spec.Taints), "limit", maxTaintsPerRemover)
+		return ctrl.Result{}, nil
 	}
-	logger.V(1).Info("Got CRD targets", "taints", taints)
+	if len(remover.Spec.Taints) == 0 {
+		return ctrl.Result{}, nil
+	}
+	taints := ConvertToPointerArray(remover.Spec.Taints)
 
 	nodes, err := getTaintedNodes(ctx, r.Client)
 	if err != nil {
@@ -111,64 +103,55 @@ func (r *TaintRemoverReconciler) Reconcile(ctx context.Context, _ ctrl.Request) 
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *TaintRemoverReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := ctrl.NewControllerManagedBy(mgr).
+		For(&nodesv1alpha1.TaintRemover{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Complete(r); err != nil {
+		return err
+	}
+
+	// A separate queue keeps Node and policy requests distinct even when names match.
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&nodesv1alpha1.TaintRemover{}).
-		Watches(&corev1.Node{}, &nodeHandler{r: r},
-			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
-		Complete(r)
+		For(&corev1.Node{}, builder.WithPredicates(nodeTaintChangePredicate())).
+		WithOptions(controlleroptions.Options{
+			MaxConcurrentReconciles: 1,
+			RateLimiter:             workqueue.DefaultTypedControllerRateLimiter[reconcile.Request](),
+		}).
+		Complete(reconcile.Func(r.reconcileNode))
 }
 
-// applyRemoveTaintOnNode applies the removed taints on the new or updated Node.
-func applyRemoveTaintOnNode(ctx context.Context, c client.Client, node client.Object) error {
-	logger := log.FromContext(ctx)
-	logger.Info("applyRemoveTaintOnNode starting", "node", node.GetName(), "resver", node.GetResourceVersion())
-
-	found, err := getNodeAndCheckTaints(ctx, c, node)
-	if err != nil || found == nil {
-		logger.V(2).Info("node not found or no taints", "node", node.GetName())
-		return err
+func nodeTaintChangePredicate() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool {
+			return true
+		},
+		UpdateFunc: func(evt event.UpdateEvent) bool {
+			oldNode, oldOK := evt.ObjectOld.(*corev1.Node)
+			newNode, newOK := evt.ObjectNew.(*corev1.Node)
+			return oldOK && newOK && !reflect.DeepEqual(oldNode.Spec.Taints, newNode.Spec.Taints)
+		},
+		DeleteFunc: func(event.DeleteEvent) bool {
+			return false
+		},
+		GenericFunc: func(event.GenericEvent) bool {
+			return false
+		},
 	}
-
-	nodes := []*corev1.Node{found.DeepCopy()}
-	taints, err := getAllTaintsToRemove(ctx, c)
-	if err != nil {
-		logger.Error(err, "failed to get taints")
-		return err
-	}
-	logger.Info("applyRemoveTaintOnNode", "node taints", len(found.Spec.Taints), "target taints", len(taints))
-
-	removed, err := patchNodesToRemoveTaints(ctx, c, nodes, taints)
-	if err != nil {
-		logger.Error(err, "failed to remove taints")
-		return err
-	}
-	logger.Info("removed taints", "removed", removed)
-	return nil
 }
 
-// getNodeAndCheckTaints retrieves the specified node object and checks if it has any taints.
-// If the node is not found or does not have any taints, it returns nil.
-// Otherwise, it returns the node object.
-func getNodeAndCheckTaints(ctx context.Context, c client.Client, node client.Object) (*corev1.Node, error) {
-	logger := log.FromContext(ctx)
-	criterion := types.NamespacedName{
-		Name: node.GetName(),
+func (r *TaintRemoverReconciler) reconcileNode(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	node := &corev1.Node{}
+	if err := r.Get(ctx, req.NamespacedName, node); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	found := &corev1.Node{}
-
-	err := c.Get(ctx, criterion, found)
+	if len(node.Spec.Taints) == 0 {
+		return ctrl.Result{}, nil
+	}
+	taints, err := getAllTaintsToRemove(ctx, r.Client)
 	if err != nil {
-		if !errors.IsNotFound(err) {
-			logger.Error(err, "could not find the node", "criteria", criterion)
-		}
-		return nil, err
+		return ctrl.Result{}, err
 	}
-
-	if len(found.Spec.Taints) < 1 {
-		return nil, nil
-	}
-
-	return found, nil
+	_, err = patchNodesToRemoveTaints(ctx, r.Client, []*corev1.Node{node}, taints)
+	return ctrl.Result{}, client.IgnoreNotFound(err)
 }
 
 // getAllTaintsToRemove retrieves the list of taints from the TaintRemover objects in the cluster.
@@ -185,19 +168,21 @@ func getAllTaintsToRemove(ctx context.Context, c client.Client) ([]*corev1.Taint
 		return nil, nil
 	}
 
-	// Use a set to efficiently track unique taints (key:effect)
-	uniqueTaintKeys := sets.New[string]()
+	uniqueTaintKeys := sets.New[taintIdentity]()
 	var taints []corev1.Taint
 
-	for _, v := range removers.Items {
-		for _, t := range v.Spec.Taints {
-			// Create a unique key for the taint based on Key and Effect
-			taintKey := fmt.Sprintf("%s:%s", t.Key, t.Effect)
-			if uniqueTaintKeys.Has(taintKey) {
-				continue // Skip if already added
+	for i := range removers.Items {
+		remover := &removers.Items[i]
+		if len(remover.Spec.Taints) > maxTaintsPerRemover {
+			continue
+		}
+		for _, taint := range remover.Spec.Taints {
+			identity := taintIdentity{key: taint.Key, effect: taint.Effect}
+			if uniqueTaintKeys.Has(identity) {
+				continue
 			}
-			uniqueTaintKeys.Insert(taintKey)
-			taints = append(taints, t)
+			uniqueTaintKeys.Insert(identity)
+			taints = append(taints, taint)
 		}
 	}
 
@@ -244,11 +229,13 @@ func patchNodesToRemoveTaints(ctx context.Context, c client.Client, nodes []*cor
 	removed := 0
 	var lastErr error // Keep track of the last error encountered
 
-	patches := makePatches(nodes, taints)
-	for _, n := range patches {
-		logger.Info("Removing taints from node", "node", n.node.Name)
-		if err := patchNode(ctx, c, n.node, n.patch); err != nil {
-			logger.Error(err, "Failed to patch node", "node", n.node.Name)
+	for _, node := range nodes {
+		if _, needPatch := makeNewTaintsForNode(node, taints); !needPatch {
+			continue
+		}
+		logger.Info("Removing taints from node", "node", node.Name)
+		if err := patchNode(ctx, c, node, taints); err != nil {
+			logger.Error(err, "Failed to patch node", "node", node.Name)
 			lastErr = err // Store the error and continue
 			// Continue processing other nodes, but ensure we return the error
 			// at the end so the reconcile loop retries.
@@ -260,21 +247,6 @@ func patchNodesToRemoveTaints(ctx context.Context, c client.Client, nodes []*cor
 	return removed, lastErr
 }
 
-// makePatches calculates the patches required to remove the specified taints from each node.
-func makePatches(nodes []*corev1.Node, taints []*corev1.Taint) []nodeTaintsPatchSpec {
-	result := make([]nodeTaintsPatchSpec, 0, len(nodes))
-
-	for _, n := range nodes {
-		newTaints, needPatch := makeNewTaintsForNode(n, taints)
-		if !needPatch {
-			continue
-		}
-		patch := nodeSpecPatchPayload{Spec: nodeSpecPatchSpec{Taints: newTaints}}
-		result = append(result, nodeTaintsPatchSpec{node: n.DeepCopy(), patch: &patch})
-	}
-	return result
-}
-
 // makeNewTaintsForNode removes the specified taints from the target node.
 // It returns the updated list of taints after removing the specified taints,
 // as well as a boolean indicating whether any taints were removed.
@@ -282,55 +254,47 @@ func makeNewTaintsForNode(target *corev1.Node, taints []*corev1.Taint) ([]corev1
 	if target == nil {
 		return nil, false
 	}
-	nodeTaints := target.Spec.Taints
-	deleted := false
+	taintsToRemove := sets.New[taintIdentity]()
 	for _, taint := range taints {
-		if !tutil.TaintExists(nodeTaints, taint) {
+		if taint == nil {
 			continue
 		}
-		var taintDeleted bool
-		nodeTaints, taintDeleted = tutil.DeleteTaint(nodeTaints, taint)
-		deleted = deleted || taintDeleted
+		taintsToRemove.Insert(taintIdentity{key: taint.Key, effect: taint.Effect})
+	}
+
+	nodeTaints := make([]corev1.Taint, 0, len(target.Spec.Taints))
+	deleted := false
+	for _, taint := range target.Spec.Taints {
+		identity := taintIdentity{key: taint.Key, effect: taint.Effect}
+		if taintsToRemove.Has(identity) {
+			deleted = true
+			continue
+		}
+		nodeTaints = append(nodeTaints, taint)
 	}
 	return nodeTaints, deleted
 }
 
-// patchNode patches the specified node object with the given patch.
-func patchNode(ctx context.Context, c client.Client, node *corev1.Node, patch *nodeSpecPatchPayload) error {
+// patchNode removes the specified taints using the latest version of the node.
+func patchNode(ctx context.Context, c client.Client, node *corev1.Node, taints []*corev1.Taint) error {
 	logger := log.FromContext(ctx)
+	key := types.NamespacedName{Name: node.Name}
 
-	patchBytes, err := json.Marshal(patch)
-	if err != nil {
-		return fmt.Errorf("failed to marshal node patch for node %s: %w", node.Name, err)
-	}
-	logger.Info("Apply node patch", "Patch", string(patchBytes))
-	raw := client.RawPatch(types.StrategicMergePatchType, patchBytes)
-	return c.Patch(ctx, node, raw)
-}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &corev1.Node{}
+		if err := c.Get(ctx, key, current); err != nil {
+			return err
+		}
 
-// nodeHandler implements event.EventHandler for Node objects.
-// It triggers reconciliation of potentially affected TaintRemover objects
-// when a Node is created or updated.
-type nodeHandler struct {
-	r *TaintRemoverReconciler
-}
+		newTaints, needPatch := makeNewTaintsForNode(current, taints)
+		if !needPatch {
+			return nil
+		}
 
-func (nh *nodeHandler) Create(ctx context.Context, evt event.TypedCreateEvent[client.Object], _ workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	if err := applyRemoveTaintOnNode(ctx, nh.r.Client, evt.Object); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to apply taint removal on node creation", "node", evt.Object.GetName())
-	}
-}
-
-func (nh *nodeHandler) Update(ctx context.Context, evt event.TypedUpdateEvent[client.Object], _ workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	if err := applyRemoveTaintOnNode(ctx, nh.r.Client, evt.ObjectNew); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to apply taint removal on node update", "node", evt.ObjectNew.GetName())
-	}
-}
-
-func (nh *nodeHandler) Delete(context.Context, event.TypedDeleteEvent[client.Object], workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	// No-op
-}
-
-func (nh *nodeHandler) Generic(context.Context, event.TypedGenericEvent[client.Object], workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-	// No-op
+		updated := current.DeepCopy()
+		updated.Spec.Taints = newTaints
+		patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
+		logger.Info("Apply node patch", "node", current.Name, "resourceVersion", current.ResourceVersion)
+		return c.Patch(ctx, updated, patch)
+	})
 }

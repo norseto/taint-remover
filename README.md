@@ -6,6 +6,8 @@ Remove Spot Instance taints set by the cloud provider.
 ```
 kubectl apply -k github.com/norseto/taint-remover/config/default?ref=release-0.4
 ```
+Each TaintRemover accepts up to 32 entries in `spec.taints`. Before upgrading, split larger policies into multiple TaintRemover objects of at most 32 entries each. The controller skips an oversized stored policy and continues applying the other policies.
+
 ## Deploy CR for OCI(Oracle Cloud)
 A sample is made for OCI.  
 ```

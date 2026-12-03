@@ -67,7 +67,17 @@ spec:
                   - effect
                   - key
                   type: object
+                maxItems: 32
                 type: array
+                x-kubernetes-validations:
+                - message: taint keys must not exceed 317 characters
+                  rule: self.all(t, size(t.key) <= 317)
+                - message: taint values must not exceed 63 characters
+                  rule: self.all(t, !has(t.value) || size(t.value) <= 63)
+                - message: taint effects must be NoSchedule, PreferNoSchedule, or
+                    NoExecute
+                  rule: self.all(t, t.effect == 'NoSchedule' || t.effect == 'PreferNoSchedule'
+                    || t.effect == 'NoExecute')
             type: object
           status:
             description: TaintRemoverStatus defines the observed state of TaintRemover

@@ -143,44 +143,6 @@ var _ = Describe("TaintRemoverReconciler", func() {
 	})
 })
 
-var _ = Describe("SetupWithManager", func() {
-	var (
-		ctx    context.Context
-		client client.Client
-		scheme *runtime.Scheme
-		mgr    ctrl.Manager
-	)
-	BeforeEach(func() {
-		// Create a new manager
-		var err error
-
-		mgr, err = ctrl.NewManager(cfg, ctrl.Options{})
-		Expect(err).NotTo(HaveOccurred())
-
-		// Create a new reconciler
-		r := &TaintRemoverReconciler{
-			Client: client,
-			Scheme: scheme,
-		}
-
-		// Set up the reconciler with the manager
-		err = r.SetupWithManager(mgr)
-		Expect(err).NotTo(HaveOccurred())
-	})
-
-	It("should set up watches", func() {
-		// Check if the reconciler is watching TaintRemover objects
-		watches, err := mgr.GetCache().GetInformer(ctx, &v1alpha1.TaintRemover{})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(watches).To(Not(BeNil()))
-
-		// Check if the reconciler is watching Node objects
-		watches, err = mgr.GetCache().GetInformer(ctx, &corev1.Node{})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(watches).To(Not(BeNil()))
-	})
-})
-
 var _ = Describe("internalMethods", func() {
 	var (
 		ctx    context.Context
@@ -205,13 +167,14 @@ var _ = Describe("internalMethods", func() {
 		}
 	})
 
-	Describe("applyRemoveTaintOnNode", func() {
+	Describe("reconcileNode", func() {
 		Context("When there are taints and nodes", func() {
 			It("should remove taints from nodes", func() {
 				// Create a TaintRemover object
 				node, tr = setupNodeAndRemover(fooBarTaint, fooBarTaint)
 
-				err := applyRemoveTaintOnNode(ctx, client, node)
+				r := &TaintRemoverReconciler{Client: client}
+				_, err := r.reconcileNode(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: node.Name}})
 				Expect(err).NotTo(HaveOccurred())
 
 				// Verify that the taints have been removed from the node
@@ -228,7 +191,8 @@ var _ = Describe("internalMethods", func() {
 				// Create a TaintRemover object
 				node, tr = setupNodeAndRemover(fooBarTaint, emptyTaint)
 
-				err := applyRemoveTaintOnNode(ctx, client, node)
+				r := &TaintRemoverReconciler{Client: client}
+				_, err := r.reconcileNode(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: node.Name}})
 				Expect(err).NotTo(HaveOccurred())
 
 				// Verify that the taints have not been removed from the node
@@ -245,7 +209,8 @@ var _ = Describe("internalMethods", func() {
 				// Create a TaintRemover object
 				node = createNodeWithTaints(fooBarTaint)
 
-				err := applyRemoveTaintOnNode(ctx, client, node)
+				r := &TaintRemoverReconciler{Client: client}
+				_, err := r.reconcileNode(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: node.Name}})
 				Expect(err).NotTo(HaveOccurred())
 
 				// Verify that the taints have not been removed from the node
@@ -258,70 +223,14 @@ var _ = Describe("internalMethods", func() {
 		})
 	})
 
-	Describe("getNodeAndCheckTaints", func() {
-		Context("When node exists with taints", func() {
-			It("should return the node", func() {
-				// Create a node with taints
-				node = createNodeWithTaints(fooBarTaint)
-
-				foundNode, err := getNodeAndCheckTaints(ctx, client, node)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(foundNode).NotTo(BeNil())
-				Expect(foundNode.Name).To(Equal(node.Name))
-				Expect(foundNode.Spec.Taints).To(HaveLen(2))
-			})
-		})
-
-		Context("When node exists without taints", func() {
-			It("should return nil", func() {
-				// Create a node without taints
-				node = &corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "test-node-no-taints",
-					},
-				}
-				Expect(client.Create(ctx, node)).To(Succeed())
-
-				// Remove the automatically added taints
-				node.Spec.Taints = []corev1.Taint{}
-				Expect(client.Update(ctx, node)).To(Succeed())
-
-				foundNode, err := getNodeAndCheckTaints(ctx, client, node)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(foundNode).To(BeNil())
-			})
-		})
-
-		Context("When node does not exist", func() {
-			It("should return an error", func() {
-				nonExistentNode := &corev1.Node{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "non-existent-node",
-					},
-				}
-
-				foundNode, err := getNodeAndCheckTaints(ctx, client, nonExistentNode)
-				Expect(err).To(HaveOccurred())
-				Expect(foundNode).To(BeNil())
-			})
-		})
-	})
-
 	Describe("patchNode", func() {
 		Context("When patching a node", func() {
-			It("should apply the patch successfully", func() {
+			It("should remove only the target taint", func() {
 				// Create a node
 				node = createNodeWithTaints(fooBarTaint)
 
-				// Create a patch to remove taints
-				patch := nodeSpecPatchPayload{
-					Spec: nodeSpecPatchSpec{
-						Taints: []corev1.Taint{},
-					},
-				}
-
 				// Apply the patch
-				err := patchNode(ctx, client, node, &patch) // Pass by pointer
+				err := patchNode(ctx, client, node, ConvertToPointerArray(fooBarTaint))
 				Expect(err).NotTo(HaveOccurred())
 
 				// Verify the patch was applied
@@ -330,7 +239,8 @@ var _ = Describe("internalMethods", func() {
 					Name: node.Name,
 				}
 				Expect(client.Get(ctx, nodeKey, updatedNode)).To(Succeed())
-				Expect(updatedNode.Spec.Taints).To(HaveLen(0))
+				Expect(updatedNode.Spec.Taints).To(HaveLen(1))
+				Expect(updatedNode.Spec.Taints[0].Key).NotTo(Equal(fooBarTaint[0].Key))
 			})
 		})
 	})

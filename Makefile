@@ -4,7 +4,11 @@ IMG ?= controller:latest
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.32.0
 
-GITSHA := $(shell git describe --always)
+# Build metadata must be an immutable commit ID, never ref text.
+override GITSHA := $(shell git rev-parse --verify HEAD 2>/dev/null | grep -E '^[0-9a-f]{40}$$')
+ifeq ($(GITSHA),)
+$(error Unable to determine a valid 40-character Git commit hash)
+endif
 LDFLAGS := -ldflags=all=
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
