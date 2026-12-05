@@ -34,6 +34,10 @@ import (
 
 // TaintRemoverSpec defines the desired state of TaintRemover
 type TaintRemoverSpec struct {
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(t, size(t.key) <= 317)",message="taint keys must not exceed 317 characters"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, !has(t.value) || size(t.value) <= 63)",message="taint values must not exceed 63 characters"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, t.effect == 'NoSchedule' || t.effect == 'PreferNoSchedule' || t.effect == 'NoExecute')",message="taint effects must be NoSchedule, PreferNoSchedule, or NoExecute"
 	Taints []corev1.Taint `json:"taints,omitempty"`
 }
 

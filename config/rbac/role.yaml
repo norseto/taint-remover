@@ -18,24 +18,6 @@ rules:
   resources:
   - taintremovers
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
-- apiGroups:
-  - nodes.peppy-ratio.dev
-  resources:
-  - taintremovers/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - nodes.peppy-ratio.dev
-  resources:
-  - taintremovers/status
-  verbs:
-  - get
-  - patch
-  - update
