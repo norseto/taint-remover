@@ -169,7 +169,8 @@ KUBECTL ?= kubectl
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
-GO_TOOLCHAIN_VERSION := $(shell go env GOVERSION)
+MODULE_TOOLCHAIN := $(shell awk '$$1 == "toolchain" && $$2 != "default" {print $$2; exit}' go.mod)
+GO_TOOLCHAIN_VERSION := $(or $(MODULE_TOOLCHAIN),$(shell go env GOVERSION))
 GOVULNCHECK = $(LOCALBIN)/govulncheck-$(GOVULNCHECK_VERSION)-$(GO_TOOLCHAIN_VERSION)
 GOSEC = $(LOCALBIN)/gosec-$(GOSEC_VERSION)-$(GO_TOOLCHAIN_VERSION)
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GO_TOOLCHAIN_VERSION)
@@ -180,6 +181,9 @@ CONTROLLER_TOOLS_VERSION ?= v0.17.1
 GOVULNCHECK_VERSION ?= v1.6.0
 GOSEC_VERSION ?= v2.22.5
 GOLANGCI_LINT_VERSION ?= v1.64.8
+
+# Versioned go install ignores go.mod, so pin both the build and the analysis.
+lint lint-fix vulcheck seccheck $(GOLANGCI_LINT) $(GOVULNCHECK) $(GOSEC): export GOTOOLCHAIN := $(GO_TOOLCHAIN_VERSION)
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary. If wrong version is installed, it will be removed before downloading.
