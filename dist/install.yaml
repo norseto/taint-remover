@@ -54,9 +54,8 @@ spec:
                       description: Required. The taint key to be applied to a node.
                       type: string
                     timeAdded:
-                      description: |-
-                        TimeAdded represents the time at which the taint was added.
-                        It is only written for NoExecute taints.
+                      description: TimeAdded represents the time at which the taint
+                        was added.
                       format: date-time
                       type: string
                     value:
@@ -156,9 +155,8 @@ spec:
                       description: Required. The taint key to be applied to a node.
                       type: string
                     timeAdded:
-                      description: |-
-                        TimeAdded represents the time at which the taint was added.
-                        It is only written for NoExecute taints.
+                      description: TimeAdded represents the time at which the taint
+                        was added.
                       format: date-time
                       type: string
                     value:
@@ -423,7 +421,7 @@ spec:
         - --leader-elect
         command:
         - /manager
-        image: docker.io/norseto/taint-remover:v0.6.0-alpha.9
+        image: docker.io/norseto/taint-remover:v0.6.0-alpha.10
         livenessProbe:
           httpGet:
             path: /healthz
