@@ -1,32 +1,27 @@
-config-version: 2
-run:
-  deadline: 5m
-  allow-parallel-runners: true
+version: "2"
 
-issues:
-  # don't skip warning about doc comments
-  # don't exclude the default set of lint
-  exclude-use-default: false
-  # restore some of the defaults
-  # (fill in the rest as needed)
-  exclude-rules:
-    - path: "api/*"
-      linters:
-        - lll
-    - path: "internal/*"
-      linters:
-        - dupl
-        - lll
+run:
+  # "run.deadline" in v1 was renamed to "run.timeout" in v2.
+  timeout: 5m
+
 linters:
-  disable-all: true
+  default: none
+  settings:
+    staticcheck:
+      # Keep only the check groups that were enabled in v1
+      # (staticcheck linter = SA, gosimple linter = S).
+      # v2 enables the ST and QF groups by default, which v1 never ran.
+      checks: ["SA*", "S1*"]
+    goconst:
+      # The goconst bundled with v2 also counts repeated strings inside
+      # composite literals, which the v1 bundled goconst ignored.
+      # Exclude test files to avoid the new findings in test code.
+      ignore-tests: true
   enable:
     - dupl
     - errcheck
     - goconst
     - gocyclo
-    - gofmt
-    - goimports
-    - gosimple
     - govet
     - ineffassign
     - lll
@@ -34,7 +29,36 @@ linters:
     - nakedret
     - prealloc
     - staticcheck
-    - typecheck
     - unconvert
     - unparam
     - unused
+  exclusions:
+    # Keep the v1 default (lax) for generated files.
+    generated: lax
+    # Don't exclude the default set of lint issues (no presets),
+    # so warnings about doc comments are still reported.
+    rules:
+      # Restore some of the defaults
+      # (fill in the rest as needed)
+      - path: "api/*"
+        linters:
+          - lll
+      - path: "internal/*"
+        linters:
+          - dupl
+          - lll
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

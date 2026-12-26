@@ -2,7 +2,7 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
-ENVTEST_K8S_VERSION = 1.32.0
+ENVTEST_K8S_VERSION = 1.35.0
 
 # Build metadata must be an immutable commit ID, never ref text.
 override GITSHA := $(shell git rev-parse --verify HEAD 2>/dev/null | grep -E '^[0-9a-f]{40}$$')
@@ -180,11 +180,11 @@ GOSEC = $(LOCALBIN)/gosec-$(GOSEC_VERSION)-$(GO_TOOLCHAIN_VERSION)
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GO_TOOLCHAIN_VERSION)
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.1.1
-CONTROLLER_TOOLS_VERSION ?= v0.17.1
-GOVULNCHECK_VERSION ?= v1.6.0
-GOSEC_VERSION ?= v2.22.5
-GOLANGCI_LINT_VERSION ?= v1.64.8
+KUSTOMIZE_VERSION ?= v5.8.2
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
+GOVULNCHECK_VERSION ?= v1.11.0
+GOSEC_VERSION ?= v2.31.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 
 # Versioned go install ignores go.mod, so pin both the build and the analysis.
 lint lint-fix vulcheck seccheck $(GOLANGCI_LINT) $(GOVULNCHECK) $(GOSEC): export GOTOOLCHAIN := $(GO_TOOLCHAIN_VERSION)
@@ -224,5 +224,5 @@ $(GOSEC): | $(LOCALBIN)
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): | $(LOCALBIN)
-	GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOBIN=$(LOCALBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	mv $(LOCALBIN)/golangci-lint $(GOLANGCI_LINT)
