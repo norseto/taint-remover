@@ -421,7 +421,7 @@ spec:
         - --leader-elect
         command:
         - /manager
-        image: docker.io/norseto/taint-remover:v0.6.0-beta.1
+        image: docker.io/norseto/taint-remover:v0.6.0
         livenessProbe:
           httpGet:
             path: /healthz
